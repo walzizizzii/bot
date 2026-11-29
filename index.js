@@ -1,4 +1,4 @@
-const { Client, GatewayIntentBits, EmbedBuilder, PermissionFlagsBits } = require("discord.js");
+const { Client, GatewayIntentBits, EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelType, PermissionFlagsBits } = require("discord.js");
 
 const client = new Client({
   intents: [
@@ -19,6 +19,7 @@ const WHITE = 0xffffff;
 const xpData = {};
 const cooldowns = {};
 const autoRoles = {};
+const ticketSetupSessions = {};
 const XP_COOLDOWN = 60000;
 
 function parseDuration(str) {
@@ -106,6 +107,13 @@ function generateBar(current, needed) {
   return "█".repeat(filled) + "░".repeat(empty);
 }
 
+function resolveEmojis(text, guild) {
+  return text.replace(/:([a-zA-Z0-9_]+):/g, (match, name) => {
+    const emoji = guild.emojis.cache.find(e => e.name === name);
+    return emoji ? emoji.toString() : match;
+  });
+}
+
 client.on("ready", () => {
   console.log(`Indicia is online as ${client.user.tag}`);
 });
@@ -117,6 +125,117 @@ client.on("guildMemberAdd", async (member) => {
   if (role) member.roles.add(role).catch(() => {});
 });
 
+client.on("interactionCreate", async (interaction) => {
+  if (interaction.isButton()) {
+    const { customId, guild, member, channel } = interaction;
+
+    if (customId === "ticket_submit") {
+      const session = ticketSetupSessions[member.id];
+      if (!session) return interaction.reply({ content: "Session expired. Run .ticketadd again.", ephemeral: true });
+
+      const resolvedText = resolveEmojis(session.embedText, guild);
+
+      const ticketEmbed = new EmbedBuilder()
+        .setColor(WHITE)
+        .setDescription(resolvedText)
+        .setTimestamp();
+
+      const openRow = new ActionRowBuilder().addComponents(
+        new ButtonBuilder()
+          .setCustomId("ticket_open")
+          .setLabel("Open Ticket")
+          .setStyle(ButtonStyle.Success)
+          .setEmoji("🎫")
+      );
+
+      await channel.send({ embeds: [ticketEmbed], components: [openRow] });
+      await interaction.message.delete().catch(() => {});
+      delete ticketSetupSessions[member.id];
+      return interaction.reply({ content: "Ticket panel created successfully.", ephemeral: true });
+    }
+
+    if (customId === "ticket_cancel") {
+      delete ticketSetupSessions[member.id];
+      await interaction.message.delete().catch(() => {});
+      return interaction.reply({ content: "Ticket setup cancelled.", ephemeral: true });
+    }
+
+    if (customId === "ticket_open") {
+      const existingChannel = guild.channels.cache.find(
+        c => c.name === `ticket-${member.user.username.toLowerCase().replace(/[^a-z0-9]/g, "")}` && c.type === ChannelType.GuildText
+      );
+
+      if (existingChannel) {
+        return interaction.reply({ content: `You already have an open ticket: ${existingChannel}`, ephemeral: true });
+      }
+
+      try {
+        const ticketChannel = await guild.channels.create({
+          name: `ticket-${member.user.username.toLowerCase().replace(/[^a-z0-9]/g, "")}`,
+          type: ChannelType.GuildText,
+          permissionOverwrites: [
+            {
+              id: guild.roles.everyone,
+              deny: [PermissionFlagsBits.ViewChannel],
+            },
+            {
+              id: member.id,
+              allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ReadMessageHistory],
+            },
+            {
+              id: client.user.id,
+              allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ReadMessageHistory, PermissionFlagsBits.ManageChannels],
+            },
+          ],
+        });
+
+        const closeRow = new ActionRowBuilder().addComponents(
+          new ButtonBuilder()
+            .setCustomId("ticket_close")
+            .setLabel("Close Ticket")
+            .setStyle(ButtonStyle.Danger)
+            .setEmoji("🔒")
+        );
+
+        const ticketOpenEmbed = new EmbedBuilder()
+          .setColor(WHITE)
+          .setTitle("Ticket Opened")
+          .setDescription(`Welcome ${member}, support will be with you shortly.\nClick the button below to close this ticket.`)
+          .setTimestamp();
+
+        await ticketChannel.send({ content: `${member}`, embeds: [ticketOpenEmbed], components: [closeRow] });
+        return interaction.reply({ content: `Your ticket has been created: ${ticketChannel}`, ephemeral: true });
+      } catch {
+        return interaction.reply({ content: "Failed to create ticket channel. Check my permissions.", ephemeral: true });
+      }
+    }
+
+    if (customId === "ticket_close") {
+      const confirmRow = new ActionRowBuilder().addComponents(
+        new ButtonBuilder()
+          .setCustomId("ticket_confirm_close")
+          .setLabel("Confirm Close")
+          .setStyle(ButtonStyle.Danger),
+        new ButtonBuilder()
+          .setCustomId("ticket_deny_close")
+          .setLabel("Cancel")
+          .setStyle(ButtonStyle.Secondary)
+      );
+
+      return interaction.reply({ content: "Are you sure you want to close this ticket?", components: [confirmRow], ephemeral: true });
+    }
+
+    if (customId === "ticket_confirm_close") {
+      await interaction.reply({ content: "Closing ticket...", ephemeral: true });
+      setTimeout(() => channel.delete().catch(() => {}), 2000);
+    }
+
+    if (customId === "ticket_deny_close") {
+      return interaction.reply({ content: "Ticket close cancelled.", ephemeral: true });
+    }
+  }
+});
+
 client.on("messageCreate", async (message) => {
   if (message.author.bot || !message.guild) return;
 
@@ -124,6 +243,35 @@ client.on("messageCreate", async (message) => {
   const userId = message.author.id;
   const now = Date.now();
   const isCommand = message.content.startsWith(PREFIX);
+
+  if (ticketSetupSessions[userId] && ticketSetupSessions[userId].waitingForText && !isCommand) {
+    ticketSetupSessions[userId].embedText = message.content;
+    ticketSetupSessions[userId].waitingForText = false;
+
+    await message.delete().catch(() => {});
+
+    const resolvedText = resolveEmojis(message.content, message.guild);
+
+    const previewEmbed = new EmbedBuilder()
+      .setColor(WHITE)
+      .setTitle("Ticket Panel Preview")
+      .setDescription(resolvedText)
+      .setFooter({ text: "Press Submit to publish or Cancel to discard" })
+      .setTimestamp();
+
+    const row = new ActionRowBuilder().addComponents(
+      new ButtonBuilder()
+        .setCustomId("ticket_submit")
+        .setLabel("Submit")
+        .setStyle(ButtonStyle.Success),
+      new ButtonBuilder()
+        .setCustomId("ticket_cancel")
+        .setLabel("Cancel")
+        .setStyle(ButtonStyle.Danger)
+    );
+
+    return message.channel.send({ embeds: [previewEmbed], components: [row] });
+  }
 
   if (!isCommand) {
     if (!cooldowns[userId] || now - cooldowns[userId] > XP_COOLDOWN) {
@@ -165,6 +313,7 @@ client.on("messageCreate", async (message) => {
         { name: ".purge <amount>", value: "Deletes 1-100 messages from the channel", inline: false },
         { name: ".setxp @user <amount>", value: "Sets a user XP manually", inline: false },
         { name: ".autoroleset @role", value: "Sets role to give to members on join", inline: false },
+        { name: ".ticketadd", value: "Creates a ticket panel in the current channel", inline: false },
       )
       .setFooter({ text: "Indicia Moderation System" })
       .setTimestamp();
@@ -237,7 +386,7 @@ client.on("messageCreate", async (message) => {
   if (command === "mute") {
     if (!hasMuteAccess(message.member)) return message.reply("You don't have permission to use this command.");
     const target = message.mentions.members.first();
-    if (!target) return message.reply("Usage: .mute @user <duration> [reason] — e.g. .mute @user 1h30m spam");
+    if (!target) return message.reply("Usage: .mute @user <duration> [reason]");
     const durationStr = args[1];
     if (!durationStr) return message.reply("Provide a duration e.g. 1h30m, 20m, 2d");
     const ms = parseDuration(durationStr);
@@ -258,7 +407,7 @@ client.on("messageCreate", async (message) => {
         .setTimestamp();
       message.channel.send({ embeds: [embed] });
     } catch {
-      message.reply("Failed to mute. Make sure I have the Moderate Members permission and my role is above theirs.");
+      message.reply("Failed to mute. Make sure I have Moderate Members permission and my role is above theirs.");
     }
   }
 
@@ -314,6 +463,18 @@ client.on("messageCreate", async (message) => {
       .setDescription(`New members will now receive ${role} on join.`)
       .setTimestamp();
     message.channel.send({ embeds: [embed] });
+  }
+
+  if (command === "ticketadd") {
+    if (!isOwner(userId)) return message.reply("You don't have permission to use this command.");
+    ticketSetupSessions[userId] = { waitingForText: true, embedText: "" };
+    const prompt = new EmbedBuilder()
+      .setColor(WHITE)
+      .setTitle("Ticket Panel Setup")
+      .setDescription("Type the message you want to appear in the ticket panel embed.\n\nYou can use server emojis like `:emojiname:` and they will be resolved automatically.")
+      .setFooter({ text: "Your next message will be used as the embed text" })
+      .setTimestamp();
+    return message.channel.send({ embeds: [prompt] });
   }
 
   if (command === "leaderboard") {
