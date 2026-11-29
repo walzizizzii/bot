@@ -1,4 +1,4 @@
-const { Client, GatewayIntentBits, EmbedBuilder } = require("discord.js");
+const { Client, GatewayIntentBits, EmbedBuilder, PermissionFlagsBits } = require("discord.js");
 
 const client = new Client({
   intents: [
@@ -20,6 +20,34 @@ const xpData = {};
 const cooldowns = {};
 const autoRoles = {};
 const XP_COOLDOWN = 60000;
+
+function parseDuration(str) {
+  const regex = /(\d+)(d|h|m|s)/g;
+  let ms = 0;
+  let match;
+  while ((match = regex.exec(str)) !== null) {
+    const val = parseInt(match[1]);
+    const unit = match[2];
+    if (unit === "d") ms += val * 86400000;
+    if (unit === "h") ms += val * 3600000;
+    if (unit === "m") ms += val * 60000;
+    if (unit === "s") ms += val * 1000;
+  }
+  return ms;
+}
+
+function formatDuration(ms) {
+  const d = Math.floor(ms / 86400000);
+  const h = Math.floor((ms % 86400000) / 3600000);
+  const m = Math.floor((ms % 3600000) / 60000);
+  const s = Math.floor((ms % 60000) / 1000);
+  const parts = [];
+  if (d) parts.push(`${d}d`);
+  if (h) parts.push(`${h}h`);
+  if (m) parts.push(`${m}m`);
+  if (s) parts.push(`${s}s`);
+  return parts.join(" ") || "0s";
+}
 
 function xpForLevel(level) {
   return Math.floor(100 * Math.pow(1.5, level - 1));
@@ -64,7 +92,7 @@ function isOwner(userId) {
   return OWNER_IDS.includes(userId);
 }
 
-function hasMuteRole(member) {
+function hasMuteAccess(member) {
   return member.roles.cache.has(MUTE_ROLE_ID) || isOwner(member.id);
 }
 
@@ -133,7 +161,7 @@ client.on("messageCreate", async (message) => {
         { name: ".leaderboard", value: "Shows top 10 users by XP", inline: false },
         { name: ".ban @user [reason]", value: "Bans a user from the server", inline: false },
         { name: ".softban @user [reason]", value: "Bans then unbans to delete messages", inline: false },
-        { name: ".mute @user", value: "Gives the mute role to a user", inline: false },
+        { name: ".mute @user <duration> [reason]", value: "Times out a user e.g. .mute @user 1h30m reason", inline: false },
         { name: ".purge <amount>", value: "Deletes 1-100 messages from the channel", inline: false },
         { name: ".setxp @user <amount>", value: "Sets a user XP manually", inline: false },
         { name: ".autoroleset @role", value: "Sets role to give to members on join", inline: false },
@@ -207,24 +235,30 @@ client.on("messageCreate", async (message) => {
   }
 
   if (command === "mute") {
-    if (!hasMuteRole(message.member)) return message.reply("You don't have permission to use this command.");
+    if (!hasMuteAccess(message.member)) return message.reply("You don't have permission to use this command.");
     const target = message.mentions.members.first();
-    if (!target) return message.reply("Mention a user to mute.");
-    const muteRole = message.guild.roles.cache.get(MUTE_ROLE_ID);
-    if (!muteRole) return message.reply("Mute role not found in this server.");
+    if (!target) return message.reply("Usage: .mute @user <duration> [reason] — e.g. .mute @user 1h30m spam");
+    const durationStr = args[1];
+    if (!durationStr) return message.reply("Provide a duration e.g. 1h30m, 20m, 2d");
+    const ms = parseDuration(durationStr);
+    if (!ms) return message.reply("Invalid duration format. Use combinations of d/h/m/s e.g. 1h30m");
+    if (ms > 2419200000) return message.reply("Max timeout duration is 28 days.");
+    const reason = args.slice(2).join(" ") || "No reason provided";
     try {
-      await target.roles.add(muteRole);
+      await target.timeout(ms, reason);
       const embed = new EmbedBuilder()
         .setColor(WHITE)
         .setTitle("User Muted")
         .addFields(
           { name: "User", value: `${target.user.tag}`, inline: true },
+          { name: "Duration", value: formatDuration(ms), inline: true },
+          { name: "Reason", value: reason, inline: true },
           { name: "Moderator", value: message.author.tag, inline: true },
         )
         .setTimestamp();
       message.channel.send({ embeds: [embed] });
     } catch {
-      message.reply("Failed to mute. Check my role position.");
+      message.reply("Failed to mute. Make sure I have the Moderate Members permission and my role is above theirs.");
     }
   }
 
