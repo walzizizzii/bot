@@ -1,0 +1,273 @@
+const { Client, GatewayIntentBits, EmbedBuilder, PermissionsBitField } = require("discord.js");
+
+const client = new Client({
+  intents: [
+    GatewayIntentBits.Guilds,
+    GatewayIntentBits.GuildMembers,
+    GatewayIntentBits.GuildMessages,
+    GatewayIntentBits.MessageContent,
+    GatewayIntentBits.GuildMessageReactions,
+  ],
+});
+
+const PREFIX = ".";
+const OWNER_IDS = ["1205533516889329718", "1483891443062931580"];
+const MUTE_ROLE_ID = "1576413426375196783";
+
+const xpData = {};
+const cooldowns = {};
+const autoRoles = {};
+
+const XP_PER_MESSAGE = Math.floor(Math.random() * 10) + 15;
+const XP_COOLDOWN = 60000;
+
+function xpForLevel(level) {
+  return Math.floor(100 * Math.pow(1.5, level - 1));
+}
+
+function getLevelFromXP(xp) {
+  let level = 1;
+  let total = 0;
+  while (true) {
+    const needed = xpForLevel(level);
+    if (total + needed > xp) break;
+    total += needed;
+    level++;
+  }
+  return { level, currentXP: xp - getXPForLevelTotal(level), neededXP: xpForLevel(level) };
+}
+
+function getXPForLevelTotal(level) {
+  let total = 0;
+  for (let i = 1; i < level; i++) total += xpForLevel(i);
+  return total;
+}
+
+function getUserXP(guildId, userId) {
+  if (!xpData[guildId]) xpData[guildId] = {};
+  if (!xpData[guildId][userId]) xpData[guildId][userId] = 0;
+  return xpData[guildId][userId];
+}
+
+function addUserXP(guildId, userId, amount) {
+  if (!xpData[guildId]) xpData[guildId] = {};
+  if (!xpData[guildId][userId]) xpData[guildId][userId] = 0;
+  xpData[guildId][userId] += amount;
+}
+
+function setUserXP(guildId, userId, amount) {
+  if (!xpData[guildId]) xpData[guildId] = {};
+  xpData[guildId][userId] = amount;
+}
+
+function isOwner(userId) {
+  return OWNER_IDS.includes(userId);
+}
+
+function hasMuteRole(member) {
+  return member.roles.cache.has(MUTE_ROLE_ID) || isOwner(member.id);
+}
+
+client.on("ready", () => {
+  console.log(`Indicia is online as ${client.user.tag}`);
+});
+
+client.on("messageCreate", async (message) => {
+  if (message.author.bot || !message.guild) return;
+
+  const guildId = message.guild.id;
+  const userId = message.author.id;
+  const now = Date.now();
+
+  if (!cooldowns[userId] || now - cooldowns[userId] > XP_COOLDOWN) {
+    const xpGain = Math.floor(Math.random() * 10) + 15;
+    const oldXP = getUserXP(guildId, userId);
+    const oldLevel = getLevelFromXP(oldXP).level;
+    addUserXP(guildId, userId, xpGain);
+    const newXP = getUserXP(guildId, userId);
+    const newLevel = getLevelFromXP(newXP).level;
+    cooldowns[userId] = now;
+
+    if (newLevel > oldLevel) {
+      const embed = new EmbedBuilder()
+        .setColor(0x9b59b6)
+        .setTitle("Level Up!")
+        .setDescription(`${message.author} reached **Level ${newLevel}** 🎉`)
+        .setTimestamp();
+      message.channel.send({ embeds: [embed] });
+
+      if (autoRoles[guildId]) {
+        const role = message.guild.roles.cache.get(autoRoles[guildId]);
+        if (role) message.member.roles.add(role).catch(() => {});
+      }
+    }
+  }
+
+  if (!message.content.startsWith(PREFIX)) return;
+
+  const args = message.content.slice(PREFIX.length).trim().split(/ +/);
+  const command = args.shift().toLowerCase();
+
+  if (command === "help") {
+    const embed = new EmbedBuilder()
+      .setColor(0x9b59b6)
+      .setTitle("Indicia — Command List")
+      .setDescription("All available commands for Indicia")
+      .addFields(
+        { name: ".help", value: "Shows this menu", inline: false },
+        { name: ".ban @user [reason]", value: "Bans a user from the server", inline: false },
+        { name: ".softban @user [reason]", value: "Bans then unbans to delete messages", inline: false },
+        { name: ".mute @user", value: "Gives the mute role to a user", inline: false },
+        { name: ".setxp @user <amount>", value: "Sets a user XP manually", inline: false },
+        { name: ".autoroleset @role", value: "Sets role to give on level up", inline: false },
+        { name: ".leaderboard", value: "Shows top 10 users by XP", inline: false },
+      )
+      .setFooter({ text: "Indicia Moderation System" })
+      .setTimestamp();
+    return message.channel.send({ embeds: [embed] });
+  }
+
+  if (command === "ban") {
+    if (!isOwner(userId)) {
+      return message.reply("You don't have permission to use this command.");
+    }
+    const target = message.mentions.members.first();
+    if (!target) return message.reply("Mention a user to ban.");
+    const reason = args.slice(1).join(" ") || "No reason provided";
+    try {
+      await target.ban({ reason });
+      const embed = new EmbedBuilder()
+        .setColor(0xe74c3c)
+        .setTitle("User Banned")
+        .addFields(
+          { name: "User", value: `${target.user.tag}`, inline: true },
+          { name: "Reason", value: reason, inline: true },
+          { name: "Moderator", value: message.author.tag, inline: true },
+        )
+        .setTimestamp();
+      message.channel.send({ embeds: [embed] });
+    } catch {
+      message.reply("Failed to ban that user. Check my role position.");
+    }
+  }
+
+  if (command === "softban") {
+    if (!isOwner(userId)) {
+      return message.reply("You don't have permission to use this command.");
+    }
+    const target = message.mentions.members.first();
+    if (!target) return message.reply("Mention a user to softban.");
+    const reason = args.slice(1).join(" ") || "No reason provided";
+    try {
+      await target.ban({ deleteMessageSeconds: 604800, reason });
+      await message.guild.members.unban(target.id, "Softban unban");
+      const embed = new EmbedBuilder()
+        .setColor(0xe67e22)
+        .setTitle("User Softbanned")
+        .addFields(
+          { name: "User", value: `${target.user.tag}`, inline: true },
+          { name: "Reason", value: reason, inline: true },
+          { name: "Moderator", value: message.author.tag, inline: true },
+        )
+        .setTimestamp();
+      message.channel.send({ embeds: [embed] });
+    } catch {
+      message.reply("Failed to softban. Check my role position.");
+    }
+  }
+
+  if (command === "mute") {
+    if (!hasMuteRole(message.member)) {
+      return message.reply("You don't have permission to use this command.");
+    }
+    const target = message.mentions.members.first();
+    if (!target) return message.reply("Mention a user to mute.");
+    const muteRole = message.guild.roles.cache.get(MUTE_ROLE_ID);
+    if (!muteRole) return message.reply("Mute role not found in this server.");
+    try {
+      await target.roles.add(muteRole);
+      const embed = new EmbedBuilder()
+        .setColor(0x95a5a6)
+        .setTitle("User Muted")
+        .addFields(
+          { name: "User", value: `${target.user.tag}`, inline: true },
+          { name: "Moderator", value: message.author.tag, inline: true },
+        )
+        .setTimestamp();
+      message.channel.send({ embeds: [embed] });
+    } catch {
+      message.reply("Failed to mute. Check my role position.");
+    }
+  }
+
+  if (command === "setxp") {
+    if (!isOwner(userId)) {
+      return message.reply("You don't have permission to use this command.");
+    }
+    const target = message.mentions.users.first();
+    const amount = parseInt(args[1]);
+    if (!target || isNaN(amount)) return message.reply("Usage: .setxp @user <amount>");
+    setUserXP(guildId, target.id, amount);
+    const { level } = getLevelFromXP(amount);
+    const embed = new EmbedBuilder()
+      .setColor(0x2ecc71)
+      .setTitle("XP Updated")
+      .addFields(
+        { name: "User", value: `${target.tag}`, inline: true },
+        { name: "New XP", value: `${amount}`, inline: true },
+        { name: "Level", value: `${level}`, inline: true },
+      )
+      .setTimestamp();
+    message.channel.send({ embeds: [embed] });
+  }
+
+  if (command === "autoroleset") {
+    if (!isOwner(userId)) {
+      return message.reply("You don't have permission to use this command.");
+    }
+    const role = message.mentions.roles.first();
+    if (!role) return message.reply("Mention a role to set as auto-role.");
+    autoRoles[guildId] = role.id;
+    const embed = new EmbedBuilder()
+      .setColor(0x3498db)
+      .setTitle("Auto Role Set")
+      .setDescription(`Users will now receive ${role} on level up.`)
+      .setTimestamp();
+    message.channel.send({ embeds: [embed] });
+  }
+
+  if (command === "leaderboard") {
+    if (!xpData[guildId]) return message.reply("No XP data for this server yet.");
+    const sorted = Object.entries(xpData[guildId])
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 10);
+
+    if (sorted.length === 0) return message.reply("No data yet.");
+
+    const medals = ["🥇", "🥈", "🥉"];
+
+    const lines = await Promise.all(
+      sorted.map(async ([uid, xp], index) => {
+        const { level } = getLevelFromXP(xp);
+        let tag = uid;
+        try {
+          const user = await client.users.fetch(uid);
+          tag = user.tag;
+        } catch {}
+        const medal = medals[index] || `**#${index + 1}**`;
+        return `${medal} ${tag} — Level ${level} (${xp} XP)`;
+      })
+    );
+
+    const embed = new EmbedBuilder()
+      .setColor(0xf1c40f)
+      .setTitle("Indicia Leaderboard 🏆")
+      .setDescription(lines.join("\n"))
+      .setFooter({ text: "Top 10 users by XP" })
+      .setTimestamp();
+
+    message.channel.send({ embeds: [embed] });
+  }
+});
+
+client.login(process.env.BOT_TOKEN);
