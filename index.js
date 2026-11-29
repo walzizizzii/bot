@@ -18,7 +18,6 @@ const xpData = {};
 const cooldowns = {};
 const autoRoles = {};
 
-const XP_PER_MESSAGE = Math.floor(Math.random() * 10) + 15;
 const XP_COOLDOWN = 60000;
 
 function xpForLevel(level) {
@@ -90,7 +89,7 @@ client.on("messageCreate", async (message) => {
 
     if (newLevel > oldLevel) {
       const embed = new EmbedBuilder()
-        .setColor(0x9b59b6)
+        .setColor(0xffffff)
         .setTitle("Level Up!")
         .setDescription(`${message.author} reached **Level ${newLevel}** 🎉`)
         .setTimestamp();
@@ -110,11 +109,12 @@ client.on("messageCreate", async (message) => {
 
   if (command === "help") {
     const embed = new EmbedBuilder()
-      .setColor(0x9b59b6)
+      .setColor(0xffffff)
       .setTitle("Indicia — Command List")
       .setDescription("All available commands for Indicia")
       .addFields(
         { name: ".help", value: "Shows this menu", inline: false },
+        { name: ".xp", value: "Check your current XP and level", inline: false },
         { name: ".ban @user [reason]", value: "Bans a user from the server", inline: false },
         { name: ".softban @user [reason]", value: "Bans then unbans to delete messages", inline: false },
         { name: ".mute @user", value: "Gives the mute role to a user", inline: false },
@@ -123,6 +123,24 @@ client.on("messageCreate", async (message) => {
         { name: ".leaderboard", value: "Shows top 10 users by XP", inline: false },
       )
       .setFooter({ text: "Indicia Moderation System" })
+      .setTimestamp();
+    return message.channel.send({ embeds: [embed] });
+  }
+
+  if (command === "xp") {
+    const target = message.mentions.users.first() || message.author;
+    const totalXP = getUserXP(guildId, target.id);
+    const { level, currentXP, neededXP } = getLevelFromXP(totalXP);
+    const progressBar = generateBar(currentXP, neededXP);
+    const embed = new EmbedBuilder()
+      .setColor(0xffffff)
+      .setTitle(`${target.username}'s XP`)
+      .addFields(
+        { name: "Level", value: `${level}`, inline: true },
+        { name: "Total XP", value: `${totalXP}`, inline: true },
+        { name: "Progress", value: `${currentXP} / ${neededXP} XP\n${progressBar}`, inline: false },
+      )
+      .setThumbnail(target.displayAvatarURL())
       .setTimestamp();
     return message.channel.send({ embeds: [embed] });
   }
@@ -137,7 +155,7 @@ client.on("messageCreate", async (message) => {
     try {
       await target.ban({ reason });
       const embed = new EmbedBuilder()
-        .setColor(0xe74c3c)
+        .setColor(0xffffff)
         .setTitle("User Banned")
         .addFields(
           { name: "User", value: `${target.user.tag}`, inline: true },
@@ -162,7 +180,7 @@ client.on("messageCreate", async (message) => {
       await target.ban({ deleteMessageSeconds: 604800, reason });
       await message.guild.members.unban(target.id, "Softban unban");
       const embed = new EmbedBuilder()
-        .setColor(0xe67e22)
+        .setColor(0xffffff)
         .setTitle("User Softbanned")
         .addFields(
           { name: "User", value: `${target.user.tag}`, inline: true },
@@ -187,7 +205,7 @@ client.on("messageCreate", async (message) => {
     try {
       await target.roles.add(muteRole);
       const embed = new EmbedBuilder()
-        .setColor(0x95a5a6)
+        .setColor(0xffffff)
         .setTitle("User Muted")
         .addFields(
           { name: "User", value: `${target.user.tag}`, inline: true },
@@ -210,7 +228,7 @@ client.on("messageCreate", async (message) => {
     setUserXP(guildId, target.id, amount);
     const { level } = getLevelFromXP(amount);
     const embed = new EmbedBuilder()
-      .setColor(0x2ecc71)
+      .setColor(0xffffff)
       .setTitle("XP Updated")
       .addFields(
         { name: "User", value: `${target.tag}`, inline: true },
@@ -229,7 +247,7 @@ client.on("messageCreate", async (message) => {
     if (!role) return message.reply("Mention a role to set as auto-role.");
     autoRoles[guildId] = role.id;
     const embed = new EmbedBuilder()
-      .setColor(0x3498db)
+      .setColor(0xffffff)
       .setTitle("Auto Role Set")
       .setDescription(`Users will now receive ${role} on level up.`)
       .setTimestamp();
@@ -260,7 +278,7 @@ client.on("messageCreate", async (message) => {
     );
 
     const embed = new EmbedBuilder()
-      .setColor(0xf1c40f)
+      .setColor(0xffffff)
       .setTitle("Indicia Leaderboard 🏆")
       .setDescription(lines.join("\n"))
       .setFooter({ text: "Top 10 users by XP" })
@@ -269,5 +287,11 @@ client.on("messageCreate", async (message) => {
     message.channel.send({ embeds: [embed] });
   }
 });
+
+function generateBar(current, needed) {
+  const filled = Math.round((current / needed) * 10);
+  const empty = 10 - filled;
+  return "█".repeat(filled) + "░".repeat(empty);
+}
 
 client.login(process.env.BOT_TOKEN);
